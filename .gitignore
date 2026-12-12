@@ -1,0 +1,29 @@
+
+# Build directories
+build/
+dist/
+
+# Compiled files
+*.o
+*.obj
+*.elf
+*.efi
+*.bin
+*.img
+*.iso
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.swp
+*~
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
