@@ -1,132 +1,187 @@
-# ADR-001 — Memory Map, HHDM and Boot Handoff
+# ADR-001: Memory Map, HHDM and Boot Handoff
 
 - **Status:** Proposed
 - **Date:** 2026-12-13
-- **Project:** Cantor OS
 - **Phase:** 1 — Initial Kernel
+- **Applies to:** CantorKernel
+- **Decision scope:** Memory map handling, higher-half mapping and boot information
 
 ## 1. Context
 
-Cantor OS requires a predictable memory layout when transferring control from the bootloader to CantorKernel.
+CantorKernel needs a clearly defined memory model before implementing physical memory management, virtual memory management and memory allocation.
 
-The kernel must receive a normalized description of physical memory and a defined method for accessing physical RAM through a Higher Half Direct Map (HHDM).
+The kernel must be able to:
 
-The memory architecture must avoid accidental overlaps, preserve boot-time allocations and provide a clear separation between RAM, MMIO and framebuffer mappings.
+- Identify usable physical memory.
+- Preserve reserved memory regions.
+- Access physical memory through a defined virtual mapping.
+- Avoid unsafe mappings of MMIO and framebuffer regions.
+- Maintain a clear separation between bootloader responsibilities and kernel responsibilities.
+
+The initial kernel uses the **Limine bootloader and its official boot protocol**.
+
+A future custom bootloader named CantorBoot may be developed. However, it is not part of the initial boot implementation.
 
 ## 2. Decisions
 
 ### 2.1 Higher-half kernel
 
-CantorKernel will use a higher-half virtual address space.
+CantorKernel will use a higher-half virtual address layout.
 
-The kernel image will be linked for a high virtual address. Its physical load address will be handled separately by the bootloader.
+Kernel virtual addresses and physical addresses must be treated as separate address spaces.
 
-The initial transition may use temporary identity mappings. These mappings are not intended to remain permanently.
+The kernel must never assume that a virtual address is directly usable as a physical address.
 
-### 2.2 HHDM
+The exact virtual address layout will be documented and implemented progressively as the memory management subsystem develops.
 
-The HHDM provides a direct virtual mapping of eligible physical RAM.
+The initial mappings depend on the boot protocol and the executable configuration provided to Limine.
 
-The HHDM:
-- Uses a fixed offset communicated through the boot handoff.
-- Maps eligible RAM regions.
-- Uses non-executable mappings.
-- Does not map MMIO or framebuffer regions.
-- Leaves physical memory holes unmapped.
+### 2.2 Higher Half Direct Map (HHDM)
 
-Large pages may be used for compatible regions. Special boundaries and regions requiring different permissions use smaller pages.
+The kernel may use a Higher Half Direct Map to access eligible physical memory through a predictable virtual address offset.
 
-### 2.3 Memory classification
+The HHDM offset must be obtained from the boot protocol when the corresponding Limine request is implemented.
 
-CantorBoot must normalize the firmware memory map into Cantor-defined memory classes.
+The kernel must not assume that every physical address is mapped through the HHDM.
 
-Initial classes include:
+Only eligible memory regions should be mapped.
 
-- Usable RAM
-- Loader and boot-services memory
-- Boot allocations
+In particular:
+
+- Physical memory holes must remain unmapped.
+- Reserved regions must not automatically be treated as usable RAM.
+- MMIO regions require dedicated mapping decisions.
+- Framebuffer memory requires its own mapping and cache policy.
+- Memory mappings must not create conflicting virtual aliases with incompatible cache attributes.
+
+The HHDM implementation must preserve the physical memory layout rather than assuming that physical memory is one continuous usable region.
+
+### 2.3 Memory map normalization
+
+The kernel will eventually maintain an internal memory map independent of the bootloader's specific memory type definitions.
+
+The normalized memory categories will include:
+
+- Usable memory
+- Bootloader-reclaimable memory
+- Kernel and boot allocations
 - ACPI reclaimable memory
 - ACPI NVS memory
 - Reserved memory
-- Runtime memory
-- MMIO
-- Framebuffer
-- Persistent or unaccepted memory
+- Firmware runtime memory
+- MMIO regions
+- Framebuffer memory
+- Persistent or unaccepted memory, when applicable
 
-Raw firmware memory types must not become the kernel's permanent memory-management interface.
+The kernel must preserve the original bootloader memory type alongside its internal classification when that information is available and relevant.
+
+This prevents loss of information needed by future subsystems.
+
+Memory regions must not be considered usable until their ownership and reclamation conditions have been verified.
 
 ### 2.4 Memory ownership
 
-The kernel must not allocate memory that is still reserved for boot structures or other protected purposes.
+Memory ownership must be explicit.
 
-Loader memory and boot allocations remain reserved until the kernel explicitly releases them.
+The kernel must distinguish between:
 
-The physical memory manager will only manage regions classified as usable.
+- Memory currently owned by the kernel.
+- Memory reserved by the bootloader.
+- Memory that can be reclaimed after the bootloader's requirements have ended.
+- Memory that must remain reserved for firmware or hardware.
 
-### 2.5 MMIO and framebuffer
+Bootloader-reclaimable memory must not be reused before the kernel has confirmed that it is safe to do so.
 
-MMIO and framebuffer mappings must use dedicated virtual mapping regions.
+The physical memory allocator will be responsible for managing usable regions once implemented.
 
-They must not be included in the ordinary RAM HHDM.
+### 2.5 MMIO and framebuffer mappings
 
-Their cache policy must be selected according to the verified platform memory attributes and Cantor's cache policy.
+MMIO and framebuffer regions must not be treated as ordinary usable RAM.
 
-### 2.6 Boot handoff
+They require dedicated virtual mappings with suitable permissions and cache attributes.
 
-The bootloader and kernel share a versioned handoff structure.
+The kernel must avoid creating multiple aliases of the same physical region with conflicting cache policies.
 
-It must contain at least:
+The cache policy must remain consistent with the boot protocol and the decisions documented in ADR-003.
 
-- Signature
-- Structure version
-- Structure size
-- HHDM offset
-- Kernel physical and virtual addresses
-- Kernel image size and entry point
-- Normalized memory map
-- Reserved boot ranges
-- Kernel stack information
-- ACPI RSDP address, when available
-- Framebuffer information, when available
+### 2.6 Boot handoff and protocol independence
 
-The handoff ABI is defined in a shared header.
+For the initial implementation, CantorKernel will consume boot information through the official Limine boot protocol.
 
-Pointers must have explicitly defined address semantics. The kernel must never guess whether a pointer is physical or virtual.
+The kernel must follow the exact structures, requests and requirements documented by the selected Limine protocol revision.
 
-### 2.7 UEFI memory map
+The kernel must not invent or assume undocumented bootloader fields.
 
-The bootloader must use the firmware-provided descriptor size when parsing the UEFI memory map.
+A future version of CantorBoot may introduce a standardized internal handoff structure named `CantorBootInfo`.
 
-All allocations required for the handoff and transition must be prepared before the final memory-map retrieval and ExitBootServices operation.
+This structure is a future architectural decision and is **not required or consumed by CantorKernel 0.0.1**.
 
-After successful ExitBootServices, no UEFI Boot Services may be called.
+If CantorBoot replaces Limine in the future, the handoff interface will be reviewed and documented in a separate decision.
+
+### 2.7 UEFI responsibilities
+
+When booting through UEFI, the bootloader is responsible for completing its UEFI boot process and leaving the kernel in the execution environment defined by the boot protocol.
+
+With Limine, CantorKernel must follow the state provided by Limine.
+
+The kernel must not attempt to use UEFI Boot Services after control has been transferred to it.
+
+Any future custom bootloader must define and implement its own UEFI transition and memory-map handling requirements.
 
 ## 3. Consequences
 
-### Positive
+### Positive consequences
 
-- Predictable memory layout.
-- Clear separation between physical and virtual memory.
-- Reduced risk of memory ownership conflicts.
-- Stable interface between CantorBoot and CantorKernel.
-- Dedicated treatment of MMIO and framebuffer.
+- The kernel has a clear separation between physical and virtual addresses.
+- Memory management remains independent of the bootloader's internal implementation.
+- Reserved memory is less likely to be accidentally reused.
+- MMIO and framebuffer mappings receive dedicated treatment.
+- A future custom bootloader can be introduced without requiring the kernel's entire memory architecture to be redesigned.
 
-### Trade-offs
+### Negative consequences
 
-- Higher-half initialization increases early boot complexity.
-- Memory-map normalization requires careful implementation.
-- Temporary identity mappings add transition complexity.
-- The handoff ABI must remain compatible between bootloader and kernel versions.
+- The memory management subsystem will require careful implementation.
+- Memory-map normalization introduces an additional abstraction layer.
+- HHDM mappings require careful handling of physical memory holes and cache attributes.
+- Supporting multiple bootloaders in the future will require additional validation.
 
-## 4. Validation
+## 4. Implementation scope
 
-This ADR is a design decision, not proof of a working implementation.
+This ADR defines architectural decisions. It does not mean that all described features are already implemented.
 
-Validation requires:
-- Correct memory-map parsing.
-- Correct HHDM mappings.
-- Correct physical-to-virtual address handling.
-- Successful transfer to the kernel.
-- Tests under QEMU with OVMF.
+For CantorKernel 0.0.1:
 
-**B1 remains unvalidated until CantorBoot's UEFI transition has been tested.**
+- Limine is the bootloader.
+- The kernel uses the official Limine boot protocol.
+- No complete physical memory allocator is required.
+- No complete virtual memory manager is required.
+- No custom CantorBoot implementation is required.
+- No `CantorBootInfo` structure is required for the initial boot milestone.
+
+Memory-map parsing and HHDM support will be introduced when the corresponding kernel milestones begin.
+
+## 5. Validation
+
+The decisions in this ADR must be validated progressively.
+
+Validation will include:
+
+- Confirming that the kernel receives the expected boot information from Limine.
+- Checking that memory-map entries are interpreted correctly.
+- Verifying that reserved regions are not treated as usable RAM.
+- Verifying that HHDM mappings cover only eligible physical regions.
+- Checking that MMIO and framebuffer mappings use appropriate cache attributes.
+- Ensuring that memory ownership is preserved during reclamation.
+
+Features that have not yet been implemented and tested must remain marked as unvalidated.
+
+## 6. Future review
+
+This ADR must be reviewed when:
+
+- The physical memory manager is implemented.
+- The virtual memory manager is implemented.
+- HHDM mappings are introduced.
+- A custom CantorBoot bootloader is considered.
+- The boot handoff interface changes.
+- New memory types or hardware requirements are introduced.
